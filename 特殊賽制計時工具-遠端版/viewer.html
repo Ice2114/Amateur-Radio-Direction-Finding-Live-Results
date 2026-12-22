@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>即時成績 - 觀眾端</title>
+<script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+<style>
+  body { margin:0; font-family:'Microsoft JhengHei','PingFang TC',sans-serif;
+         background:#0f1115; color:#eaeaea; }
+  header { padding:18px 22px 6px; }
+  h1 { margin:0; font-size:28px; letter-spacing:1px; }
+  .sub { color:#8b93a7; font-size:14px; margin-top:6px; }
+  .banner { padding:10px 22px; color:#9aa3b2; font-size:14px; }
+  .banner.ok { color:#8fe39a; }
+  .banner.err { color:#f09a9a; }
+  .wrap { padding:0 14px 24px; }
+  table { width:100%; border-collapse:collapse; font-size:20px; }
+  th { text-align:left; color:#8b93a7; font-weight:normal; font-size:13px;
+       border-bottom:2px solid #2a2f3a; padding:6px 8px; }
+  td { padding:8px; border-bottom:1px solid #1e232c; }
+  tr.bad td { color:#7d8492; }
+  tr.top1 td { background:#1d2a1f; color:#9ff0a8; font-weight:bold; }
+  .t { font-variant-numeric:tabular-nums; font-family:Consolas,monospace; }
+  td:nth-child(2), td:nth-child(5) { white-space:nowrap; }
+  td:nth-child(2) { font-size:18px; }
+  .badge { font-size:12px; padding:2px 8px; border-radius:10px; background:#3a1f22; color:#f09a9a; }
+  .empty { padding:30px 8px; color:#5d6474; }
+  @media (max-width:640px){
+    h1 { font-size:20px; } table { font-size:15px; } th { font-size:11px; }
+    td, th { padding:6px 4px; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="eventName">即時成績</h1>
+  <div class="sub">
+    房間 <b id="roomLabel">-</b>　·　更新 <b id="updated">--:--:--</b>
+    　·　<button onclick="document.documentElement.requestFullscreen()"
+        style="background:#1f6feb;color:#fff;border:0;border-radius:5px;padding:3px 10px;cursor:pointer;">全螢幕</button>
+  </div>
+</header>
+<div id="conn" class="banner">連線中…</div>
+<div class="wrap">
+  <table>
+    <thead><tr>
+      <th style="width:56px">名次</th><th style="width:150px">號碼布</th><th>姓名</th>
+      <th>單位</th><th style="width:150px">用時</th><th style="width:150px">狀態</th>
+    </tr></thead>
+    <tbody id="rows"><tr><td colspan="6" class="empty">等待成績…</td></tr></tbody>
+  </table>
+</div>
+
+<script>
+(function () {
+  const qs = new URLSearchParams(location.search);
+  let room = qs.get('room');
+  if (!room) room = prompt('請輸入房間代碼（與發送端相同）:', 'xh') || 'xh';
+  room = room.trim();
+
+  const prefix = (qs.get('prefix') || 'xh/timing').replace(/\/+$/, '');
+  const broker = qs.get('broker') || 'broker.emqx.io';
+  const wssPort = qs.get('wss') || '8084';
+  const topic = prefix + '/' + room;
+
+  document.getElementById('roomLabel').textContent = room;
+  const connEl = document.getElementById('conn');
+  connEl.textContent = '連線中… ' + broker;
+
+  if (typeof mqtt === 'undefined') {
+    connEl.textContent = '✕ 無法載入 MQTT 程式庫（請檢查網路或 CDN 是否被封鎖）';
+    connEl.className = 'banner err';
+    return;
+  }
+
+  const client = mqtt.connect('wss://' + broker + ':' + wssPort + '/mqtt', {
+    clientId: 'xh-viewer-' + Math.random().toString(16).slice(2, 10),
+    keepalive: 30,
+    reconnectPeriod: 3000
+  });
+
+  client.on('connect', () => {
+    connEl.textContent = '● 已連線，等待成績（' + topic + '）';
+    connEl.className = 'banner ok';
+    client.subscribe(topic);
+  });
+  client.on('reconnect', () => {
+    connEl.textContent = '重新連線中…';
+    connEl.className = 'banner';
+  });
+  client.on('error', (e) => {
+    connEl.textContent = '✕ 連線失敗：' + e.message;
+    connEl.className = 'banner err';
+  });
+  client.on('close', () => {
+    connEl.textContent = '連線已關閉，自動重連中…';
+    connEl.className = 'banner';
+  });
+
+  function esc(s) {
+    s = s == null ? '' : String(s);
+    return s.replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  }
+
+  client.on('message', (t, payload) => {
+    let data;
+    try { data = JSON.parse(payload.toString()); } catch (e) { return; }
+    if (data.type !== 'board') return;
+
+    document.getElementById('eventName').textContent = data.event || '即時成績';
+    document.getElementById('updated').textContent = data.updated || '--:--:--';
+    connEl.textContent = '● 已連線　有效 ' + (data.valid || 0) + ' / ' + (data.total || 0);
+    connEl.className = 'banner ok';
+
+    const rows = data.rows || [];
+    const tb = document.getElementById('rows');
+    if (rows.length === 0) {
+      tb.innerHTML = '<tr><td colspan="6" class="empty">尚未有成績</td></tr>';
+      return;
+    }
+    let html = '';
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      let cls = r.valid ? (r.rank === 1 ? 'top1' : '') : 'bad';
+      let status = r.valid ? '有效' : ('無效' + (r.reason ? '：' + r.reason : ''));
+      html += '<tr class="' + cls + '">' +
+        '<td class="t">' + (r.valid ? r.rank : '-') + '</td>' +
+        '<td>' + esc(r.bib) + '</td>' +
+        '<td>' + esc(r.name || (r.valid ? '' : '—')) + '</td>' +
+        '<td>' + esc(r.unit) + '</td>' +
+        '<td class="t">' + esc(r.time) + '</td>' +
+        '<td>' + (r.valid ? '<span style="color:#8fe39a">有效</span>'
+                          : '<span class="badge">' + esc(r.reason || '無效') + '</span>') + '</td>' +
+        '</tr>';
+    }
+    tb.innerHTML = html;
+  });
+})();
+</script>
+</body>
+</html>
